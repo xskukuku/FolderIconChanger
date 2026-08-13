@@ -1,4 +1,13 @@
-__pycache__/
+﻿__pycache__/
 *.py[cod]
-main_preview.png
-picker_preview.png
+
+.inspection/
+inspection-temp/
+
+.idea/
+
+build/
+dist/
+
+.DS_Store
+Thumbs.db

@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import configparser
 import ctypes
@@ -8,8 +8,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from PyQt5.QtCore import QRect, QSettings, QSize, Qt, pyqtSignal
-from PyQt5.QtGui import QCloseEvent, QIcon, QKeySequence, QPixmap
+from PyQt5.QtCore import QRect, QSettings, QSize, Qt
+from PyQt5.QtGui import QCloseEvent, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -18,7 +18,6 @@ from PyQt5.QtWidgets import (
     QDialogButtonBox,
     QFileDialog,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -37,6 +36,7 @@ from PyQt5.QtWidgets import (
 )
 
 if sys.platform == "win32":
+    from PyQt5 import sip
     from PyQt5.QtWinExtras import QtWin
 
 
@@ -70,11 +70,11 @@ class IconReference:
 
     @property
     def key(self) -> tuple[str, int]:
-        return (os.path.normcase(os.path.abspath(self.path)), self.index)
+        return os.path.normcase(os.path.abspath(self.path)), self.index
 
 
 class SHFOLDERCUSTOMSETTINGS(ctypes.Structure):
-    """Structure used by the same Shell API as Explorer's Customise page."""
+    """Structure used by the Windows Explorer folder settings API."""
 
     _fields_ = [
         ("dwSize", ctypes.c_uint32),
@@ -105,21 +105,21 @@ class WindowsIconExtractor:
     def __init__(self) -> None:
         if sys.platform != "win32":
             raise RuntimeError("This program can only run on Windows.")
-        self._shell32 = ctypes.windll.shell32
-        self._user32 = ctypes.windll.user32
-        self._shell32.ExtractIconExW.argtypes = [
+        self._extract_icon_ex = getattr(getattr(ctypes.windll, "shell32"), "ExtractIconExW")
+        self._destroy_icon = getattr(getattr(ctypes.windll, "user32"), "DestroyIcon")
+        self._extract_icon_ex.argtypes = [
             ctypes.c_wchar_p,
             ctypes.c_int,
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.POINTER(ctypes.c_void_p),
+            getattr(ctypes, "POINTER")(ctypes.c_void_p),
+            getattr(ctypes, "POINTER")(ctypes.c_void_p),
             ctypes.c_uint,
         ]
-        self._shell32.ExtractIconExW.restype = ctypes.c_uint
-        self._user32.DestroyIcon.argtypes = [ctypes.c_void_p]
-        self._user32.DestroyIcon.restype = ctypes.c_bool
+        self._extract_icon_ex.restype = ctypes.c_uint
+        self._destroy_icon.argtypes = [ctypes.c_void_p]
+        self._destroy_icon.restype = ctypes.c_bool
 
     def count(self, path: str) -> int:
-        return int(self._shell32.ExtractIconExW(path, -1, None, None, 0))
+        return int(self._extract_icon_ex(path, -1, None, None, 0))
 
     def extract(self, path: str, indices: Iterable[int] | None = None) -> list[IconReference]:
         path = windows_path(path)
@@ -144,20 +144,20 @@ class WindowsIconExtractor:
                 continue
             large = ctypes.c_void_p()
             small = ctypes.c_void_p()
-            extracted = self._shell32.ExtractIconExW(
+            extracted = self._extract_icon_ex(
                 path, index, ctypes.byref(large), ctypes.byref(small), 1
             )
             handle = large.value or small.value
             try:
                 if extracted and handle:
-                    pixmap = QtWin.fromHICON(handle)
+                    pixmap = getattr(QtWin, "fromHICON")(sip.voidptr(handle))
                     if not pixmap.isNull():
                         references.append(IconReference(path, index, QIcon(pixmap)))
             finally:
                 if large.value:
-                    self._user32.DestroyIcon(large)
+                    self._destroy_icon(large)
                 if small.value and small.value != large.value:
-                    self._user32.DestroyIcon(small)
+                    self._destroy_icon(small)
         return references
 
 
@@ -187,14 +187,14 @@ def read_ini(path: Path) -> configparser.RawConfigParser:
 
 
 def get_file_attributes(path: Path) -> int:
-    get_attributes = ctypes.windll.kernel32.GetFileAttributesW
+    get_attributes = getattr(ctypes.windll.kernel32, "GetFileAttributesW")
     get_attributes.argtypes = [ctypes.c_wchar_p]
     get_attributes.restype = ctypes.c_uint32
     return int(get_attributes(str(path)))
 
 
 def set_file_attributes(path: Path, attributes: int) -> None:
-    set_attributes = ctypes.windll.kernel32.SetFileAttributesW
+    set_attributes = getattr(ctypes.windll.kernel32, "SetFileAttributesW")
     set_attributes.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32]
     set_attributes.restype = ctypes.c_bool
     if not set_attributes(str(path), attributes):
@@ -202,28 +202,28 @@ def set_file_attributes(path: Path, attributes: int) -> None:
 
 
 def refresh_explorer(folder: Path) -> None:
-    shell32 = ctypes.windll.shell32
-    shell32.SHChangeNotify.argtypes = [
+    notify = getattr(ctypes.windll.shell32, "SHChangeNotify")
+    notify.argtypes = [
         ctypes.c_long,
         ctypes.c_uint,
         ctypes.c_void_p,
         ctypes.c_void_p,
     ]
-    shell32.SHChangeNotify.restype = None
+    notify.restype = None
     flags = SHCNF_PATHW | SHCNF_FLUSH
     folder_path = ctypes.c_wchar_p(str(folder))
     ini_path = ctypes.c_wchar_p(str(folder / "desktop.ini"))
     parent_path = ctypes.c_wchar_p(str(folder.parent))
-    shell32.SHChangeNotify(SHCNE_UPDATEITEM, flags, ctypes.cast(ini_path, ctypes.c_void_p), None)
-    shell32.SHChangeNotify(SHCNE_UPDATEITEM, flags, ctypes.cast(folder_path, ctypes.c_void_p), None)
-    shell32.SHChangeNotify(SHCNE_ATTRIBUTES, flags, ctypes.cast(folder_path, ctypes.c_void_p), None)
-    shell32.SHChangeNotify(SHCNE_UPDATEDIR, flags, ctypes.cast(folder_path, ctypes.c_void_p), None)
-    shell32.SHChangeNotify(SHCNE_UPDATEDIR, flags, ctypes.cast(parent_path, ctypes.c_void_p), None)
-    shell32.SHChangeNotify(SHCNE_ASSOCCHANGED, 0, None, None)
+    notify(SHCNE_UPDATEITEM, flags, ctypes.cast(ini_path, ctypes.c_void_p), None)
+    notify(SHCNE_UPDATEITEM, flags, ctypes.cast(folder_path, ctypes.c_void_p), None)
+    notify(SHCNE_ATTRIBUTES, flags, ctypes.cast(folder_path, ctypes.c_void_p), None)
+    notify(SHCNE_UPDATEDIR, flags, ctypes.cast(folder_path, ctypes.c_void_p), None)
+    notify(SHCNE_UPDATEDIR, flags, ctypes.cast(parent_path, ctypes.c_void_p), None)
+    notify(SHCNE_ASSOCCHANGED, 0, None, None)
 
 
 def apply_folder_icon_with_shell_api(folder: Path, reference: IconReference) -> None:
-    """Apply the icon through Explorer's supported folder-customisation API."""
+    """Apply the icon through Explorer's supported folder-customization API."""
     ini_path = folder / "desktop.ini"
     icon_path = str(Path(reference.path).resolve())
     icon_buffer = ctypes.create_unicode_buffer(icon_path)
@@ -237,7 +237,7 @@ def apply_folder_icon_with_shell_api(folder: Path, reference: IconReference) -> 
     shell32 = ctypes.WinDLL("shell32", use_last_error=True)
     set_settings = shell32.SHGetSetFolderCustomSettings
     set_settings.argtypes = [
-        ctypes.POINTER(SHFOLDERCUSTOMSETTINGS),
+        getattr(ctypes, "POINTER")(SHFOLDERCUSTOMSETTINGS),
         ctypes.c_wchar_p,
         ctypes.c_uint32,
     ]
@@ -248,7 +248,7 @@ def apply_folder_icon_with_shell_api(folder: Path, reference: IconReference) -> 
 
     # The API creates the initial desktop.ini and applies Explorer's native
     # folder metadata. On later changes, replace only its icon fields so the
-    # requested resource is never served from an old cached customisation.
+    # requested resource is never served from an old cached customization.
     if ini_path.exists():
         attributes = get_file_attributes(ini_path)
         if attributes != INVALID_FILE_ATTRIBUTES:
@@ -269,7 +269,7 @@ def apply_folder_icon_with_shell_api(folder: Path, reference: IconReference) -> 
 
 
 def apply_folder_icon_with_ini_fallback(folder: Path, reference: IconReference) -> None:
-    """Fallback for Windows installations without the Shell customisation API."""
+    """Fallback for Windows installations without the Shell customization API."""
     ini_path = folder / "desktop.ini"
     old_ini_attributes = get_file_attributes(ini_path) if ini_path.exists() else 0
     if old_ini_attributes != INVALID_FILE_ATTRIBUTES:
@@ -358,14 +358,19 @@ class StepHeader(QWidget):
 
 class CenteredIconDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index) -> None:
-        style = option.widget.style() if option.widget else QApplication.style()
-        style.drawPrimitive(QStyle.PE_PanelItemViewItem, option, painter, option.widget)
+        if painter is None:
+            return
+        widget = option.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        if style is None:
+            return
+        style.drawPrimitive(QStyle.PrimitiveElement.PE_PanelItemViewItem, option, painter, widget)
 
-        icon = index.data(Qt.DecorationRole)
+        icon = index.data(Qt.ItemDataRole.DecorationRole)
         if not isinstance(icon, QIcon):
             return
 
-        mode = QIcon.Selected if option.state & QStyle.State_Selected else QIcon.Normal
+        mode = QIcon.Mode.Selected if option.state & QStyle.StateFlag.State_Selected else QIcon.Mode.Normal
         pixmap = icon.pixmap(option.decorationSize, mode)
         icon_rect = QRect(option.rect)
         icon_rect.setSize(option.decorationSize)
@@ -388,21 +393,19 @@ class IconPickerDialog(QDialog):
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(8)
 
-        root.addWidget(QLabel("Select an icon source file:"))
+        root.addWidget(QLabel("选择图标资源文件："))
         path_row = QHBoxLayout()
         path_row.setSpacing(8)
         self.path_edit = QLineEdit()
         self.path_edit.setClearButtonEnabled(True)
         self.path_edit.returnPressed.connect(self.load_icons)
-        browse_button = QPushButton("娴忚...")
+        browse_button = QPushButton("浏览...")
         browse_button.setObjectName("primaryOutline")
         browse_button.clicked.connect(self.browse_file)
         path_row.addWidget(self.path_edit, 1)
         path_row.addWidget(browse_button)
         root.addLayout(path_row)
-
         self.found_label = QLabel("从下面的列表中选择多个图标（按住 Ctrl 可多选）：")
-        self.found_label.setWordWrap(True)
         root.addWidget(self.found_label)
 
         self.icon_list = QListWidget()
@@ -429,7 +432,10 @@ class IconPickerDialog(QDialog):
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        self.ok_button = buttons.button(QDialogButtonBox.Ok)
+        ok_button = buttons.button(QDialogButtonBox.Ok)
+        if ok_button is None:
+            raise RuntimeError("Failed to create the OK button.")
+        self.ok_button = ok_button
         self.ok_button.setEnabled(False)
         footer.addWidget(self.select_all)
         footer.addWidget(self.status_label, 1)
@@ -448,7 +454,7 @@ class IconPickerDialog(QDialog):
             self.load_icons()
 
     def load_icons(self) -> None:
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             self.references = self.extractor.extract(self.path_edit.text())
         except (OSError, ValueError) as error:
@@ -464,10 +470,10 @@ class IconPickerDialog(QDialog):
         self.icon_list.clear()
         for reference in self.references:
             item = QListWidgetItem(reference.icon, "")
-            item.setData(Qt.UserRole, reference.index)
+            item.setData(Qt.ItemDataRole.UserRole, reference.index)
             item.setSizeHint(QSize(40, 40))
             item.setToolTip(f"{Path(reference.path).name}，图标索引：{reference.index}")
-            item.setTextAlignment(Qt.AlignCenter)
+            item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.icon_list.addItem(item)
         self.status_label.setText(f"找到 {len(self.references)} 个图标")
         self.select_all.setChecked(False)
@@ -476,7 +482,9 @@ class IconPickerDialog(QDialog):
     def toggle_select_all(self, state: int) -> None:
         self.icon_list.blockSignals(True)
         for row in range(self.icon_list.count()):
-            self.icon_list.item(row).setSelected(state == Qt.Checked)
+            item = self.icon_list.item(row)
+            if item is not None:
+                item.setSelected(state == Qt.CheckState.Checked)
         self.icon_list.blockSignals(False)
         self.update_controls()
 
@@ -508,7 +516,7 @@ class MainWindow(QMainWindow):
         self.extractor = WindowsIconExtractor()
         config_root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "FolderIconChanger"
         config_root.mkdir(parents=True, exist_ok=True)
-        self.settings = QSettings(str(config_root / "settings.ini"), QSettings.IniFormat)
+        self.settings = QSettings(str(config_root / "settings.ini"), QSettings.Format.IniFormat)
         self.setWindowTitle(APP_NAME)
         self.setWindowIcon(QIcon(str(resource_path("icon.png"))))
         self.resize(460, 540)
@@ -528,7 +536,9 @@ class MainWindow(QMainWindow):
         self.folder_edit.setClearButtonEnabled(True)
         browse_folder_button = QPushButton()
         browse_folder_button.setObjectName("iconButton")
-        browse_folder_button.setIcon(self.style().standardIcon(QStyle.SP_DirOpenIcon))
+        window_style = self.style()
+        if window_style is not None:
+            browse_folder_button.setIcon(window_style.standardIcon(QStyle.StandardPixmap.SP_DirOpenIcon))
         browse_folder_button.setToolTip("浏览文件夹")
         browse_folder_button.setFixedSize(30, 28)
         browse_folder_button.clicked.connect(self.browse_folder)
@@ -582,8 +592,10 @@ class MainWindow(QMainWindow):
         action_row.addWidget(exit_button)
         root.addLayout(action_row)
 
-        QShortcut(QKeySequence.SelectAll, self.icon_list, activated=self.icon_list.selectAll)
-        QShortcut(QKeySequence.Delete, self, activated=self.delete_icon)
+        self.select_all_shortcut = QShortcut(QKeySequence.SelectAll, self.icon_list)
+        self.select_all_shortcut.activated.connect(self.icon_list.selectAll)
+        self.delete_shortcut = QShortcut(QKeySequence.Delete, self)
+        self.delete_shortcut.activated.connect(self.delete_icon)
         self.load_saved_icons()
         self.update_buttons()
 
@@ -621,7 +633,10 @@ class MainWindow(QMainWindow):
         self.settings.beginWriteArray("icons")
         for position in range(self.icon_list.count()):
             self.settings.setArrayIndex(position)
-            path, index = self.icon_list.item(position).data(Qt.UserRole)
+            item = self.icon_list.item(position)
+            if item is None:
+                continue
+            path, index = item.data(Qt.ItemDataRole.UserRole)
             self.settings.setValue("path", path)
             self.settings.setValue("index", int(index))
         self.settings.endArray()
@@ -629,10 +644,10 @@ class MainWindow(QMainWindow):
 
     def append_reference(self, reference: IconReference) -> None:
         item = QListWidgetItem(reference.icon, "")
-        item.setData(Qt.UserRole, (reference.path, reference.index))
+        item.setData(Qt.ItemDataRole.UserRole, (reference.path, reference.index))
         item.setSizeHint(QSize(40, 40))
         item.setToolTip(f"{reference.path}\n图标索引：{reference.index}")
-        item.setTextAlignment(Qt.AlignCenter)
+        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         self.icon_list.addItem(item)
 
     def browse_folder(self) -> None:
@@ -648,10 +663,13 @@ class MainWindow(QMainWindow):
         dialog = IconPickerDialog(self.extractor, self)
         if dialog.exec_() != QDialog.Accepted:
             return
-        existing = {
-            (os.path.normcase(os.path.abspath(item.data(Qt.UserRole)[0])), item.data(Qt.UserRole)[1])
-            for item in (self.icon_list.item(row) for row in range(self.icon_list.count()))
-        }
+        existing = set()
+        for row in range(self.icon_list.count()):
+            item = self.icon_list.item(row)
+            if item is None:
+                continue
+            path, index = item.data(Qt.ItemDataRole.UserRole)
+            existing.add((os.path.normcase(os.path.abspath(path)), index))
         first_new_row: int | None = None
         for reference in dialog.selected_references():
             if reference.key in existing:
@@ -694,7 +712,7 @@ class MainWindow(QMainWindow):
         item = self.icon_list.currentItem()
         if item is None:
             return None
-        path, index = item.data(Qt.UserRole)
+        path, index = item.data(Qt.ItemDataRole.UserRole)
         return IconReference(path, int(index), item.icon())
 
     def update_buttons(self) -> None:
@@ -715,7 +733,7 @@ class MainWindow(QMainWindow):
             self.status_label.setText("请先从列表中选择一个图标")
             return
 
-        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             apply_folder_icon(folder, reference)
         except (OSError, ValueError) as error:
@@ -790,8 +808,8 @@ def main() -> int:
     if sys.platform != "win32":
         print("This program can only run on Windows.", file=sys.stderr)
         return 1
-    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling, True)
-    QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps, True)
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_EnableHighDpiScaling, True)
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseHighDpiPixmaps, True)
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setWindowIcon(QIcon(str(resource_path("icon.png"))))
