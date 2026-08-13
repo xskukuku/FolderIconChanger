@@ -86,3 +86,61 @@ Windows 可能仍在使用旧的图标缓存，请依次尝试：
 请确认使用的是 `dist` 文件夹中的 `FolderIconChanger.exe`，并检查 Windows Defender 或安全软件是否拦截了程序。
 
 普通用户只需要运行 EXE 文件，不需要额外安装 Python、PyQt5 或其他运行库。
+## Python 开发与打包
+
+本节面向需要修改源码或重新构建程序的开发者。项目使用 Python 和 PyQt5，依赖及打包工具版本已记录在 `requirements.txt` 中。建议在 Windows 下使用项目专用的 Conda 环境，避免污染系统 Python。
+
+### 准备开发环境
+
+在 Anaconda Prompt 或已经初始化 Conda 的 PowerShell 中执行：
+
+```powershell
+conda activate env_python
+Set-Location "项目目录路径"
+python -m pip install -r requirements.txt
+```
+
+如果不使用 `conda activate`，也可以直接调用指定环境中的 Python：
+
+```powershell
+$python = "C:\Users\Wang\App\miniconda3\envs\env_python\python.exe"
+& $python -m pip install -r requirements.txt
+```
+
+安装完成后，可以直接运行源码进行开发调试：
+
+```powershell
+python folder_icon_changer.py
+```
+
+### 使用 PyInstaller 打包
+
+请确保当前工作目录是项目根目录，并且以下文件位于同一目录：
+
+- `folder_icon_changer.py`：程序入口源码。
+- `FolderIconChanger.spec`：PyInstaller 打包配置。
+- `icon.png`：程序运行时使用的窗口图标，作为数据文件打包进程序。
+- `icon-converted.ico`：Windows EXE 文件本身使用的图标。
+
+执行以下命令打包：
+
+```powershell
+python -m PyInstaller --clean --noconfirm FolderIconChanger.spec
+```
+
+也可以使用指定 Conda 环境的 Python 执行：
+
+```powershell
+$python = "C:\Users\Wang\App\miniconda3\envs\env_python\python.exe"
+& $python -m PyInstaller --clean --noconfirm FolderIconChanger.spec
+```
+
+打包成功后，单文件程序通常位于：
+
+```text
+dist\FolderIconChanger.exe
+```
+
+`--clean` 会清理 PyInstaller 的缓存，`--noconfirm` 会自动覆盖已有构建结果。项目根目录下的 `build` 和 `dist` 是构建产物，已在 `.gitignore` 中排除。发布时只需分发 `dist\FolderIconChanger.exe`，不需要安装 Python 或 PyQt5。
+
+如果修改了 `icon.png` 或 `icon-converted.ico`，请重新执行上述命令，新的图标才会写入 EXE。
